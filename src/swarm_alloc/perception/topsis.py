@@ -114,12 +114,57 @@ def features_from_config(scfg: dict) -> tuple:
     return list(feats), float(r)
 
 
+def _minmax(M: np.ndarray) -> np.ndarray:
+    """列式 min-max 归一化到 [0,1]：**抹掉量纲与方差的差异**。
+
+    与"向量归一"相比，min-max 让低方差特征（如速度、紧迫性）也能铺满 [0,1]，
+    从而在等权时与高方差特征（如价值）同等重要。这是"综合考虑价值、速度、方向"
+    能真正生效的前提。
+    """
+    lo = M.min(axis=0)
+    hi = M.max(axis=0)
+    return (M - lo) / (hi - lo + 1e-12)
+
+
+def _weights(M: np.ndarray, mode: str = "entropy", floor: float = 0.0) -> np.ndarray:
+    """权重方案：entropy（熵权法）/ equal（等权）/ floor（熵权后再设下限）。"""
+    if mode == "equal":
+        return np.full(M.shape[1], 1.0 / M.shape[1])
+    w = entropy_weights(M)
+    if mode == "floor" and floor > 0:
+        w = np.maximum(w, floor)
+        w = w / w.sum()
+    return w
+
+
+def threat_options(scfg: dict) -> dict:
+    """从 `scenario.yaml → perception.threat` 读全部威胁评估选项。
+
+    缺省值等价于 v1 行为：`features` 旧三项、向量归一、熵权法、无下限。
+    """
+    perc = (scfg or {}).get("perception") or {}
+    th = perc.get("threat") or {}
+    r = th.get("defense_radius_m")
+    if r is None:
+        r = ((scfg or {}).get("battlefield") or {}).get("defense_radius_m", 700.0)
+    return dict(
+        features=list(th.get("features") or DEFAULT_FEATURES),
+        defense_radius=float(r),
+        normalize=str(th.get("normalize", "vector")),
+        weight_mode=str(th.get("weight_mode", "entropy")),
+        weight_floor=float(th.get("weight_floor", 0.0) or 0.0),
+    )
+
+
 def topsis(groups: list, units: dict, features: list | None = None,
-           defense_radius: float = 700.0) -> list:
+           defense_radius: float = 700.0,
+           normalize: str = "vector", weight_mode: str = "entropy",
+           weight_floor: float = 0.0) -> list:
     """groups: list[Group]；units: {enemy_id: EnemyUnit}。回填 threat 并返回 groups。
 
-    ``features`` 缺省为 ``DEFAULT_FEATURES``（与 v1 逐位一致）；
-    传入 ``["value","closure","eta"]`` 即启用"速度+方向+紧迫性"口径。
+    ``features`` 缺省为 ``DEFAULT_FEATURES``（与 v1 逐位一致）。
+    ``normalize``：``vector``（默认，旧行为）/ ``minmax``（抹掉方差差异，推荐）。
+    ``weight_mode``：``entropy``（默认）/ ``equal`` / ``floor``（配 ``weight_floor``）。
     """
     if not groups:
         return groups
@@ -132,15 +177,23 @@ def topsis(groups: list, units: dict, features: list | None = None,
     # 正向化：越大越威胁的保持原值，越小越威胁的取负
     M_pos = np.column_stack([M[:, j] if FEATURES[f] else -M[:, j]
                              for j, f in enumerate(feats)])
-    # 无穷大（永不突防）用该列最大值替代，避免熵权法出 NaN
-    if not np.isfinite(M_pos).all():
-        col_max = np.nanmax(np.where(np.isfinite(M_pos), M_pos, np.nan), axis=0)
-        M_pos = np.where(np.isfinite(M_pos), M_pos, col_max)
+    # 无穷大（永不突防）用该列**有限值的最大值**替代，避免熵权法出 NaN；
+    # 整列都非有限时置 0（该特征在本时刻无信息量）。
+    finite_mask = np.isfinite(M_pos)
+    if not finite_mask.all():
+        for j in range(M_pos.shape[1]):
+            ok = finite_mask[:, j]
+            M_pos[~ok, j] = float(M_pos[ok, j].max()) if ok.any() else 0.0
 
-    w = entropy_weights(M_pos)
+    if normalize == "minmax":
+        S = _minmax(M_pos)
+    else:
+        S = M_pos / (np.linalg.norm(M_pos, axis=0, keepdims=True) + 1e-12)
 
-    # TOPSIS：向量归一化 → 加权 → 正负理想解距离
-    V = M_pos / (np.linalg.norm(M_pos, axis=0, keepdims=True) + 1e-12) * w
+    w = _weights(M_pos, weight_mode, weight_floor)
+
+    # TOPSIS：加权 → 正负理想解距离
+    V = S * w
     v_best, v_worst = V.max(axis=0), V.min(axis=0)
     d_best = np.linalg.norm(V - v_best, axis=1)
     d_worst = np.linalg.norm(V - v_worst, axis=1)

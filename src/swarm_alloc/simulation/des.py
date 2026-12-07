@@ -32,7 +32,7 @@ from collections import defaultdict
 import numpy as np
 
 from ..perception.dbscan_inc import GroupTracker
-from ..perception.topsis import features_from_config, topsis
+from ..perception.topsis import threat_options, topsis
 
 from ..evaluation.b_metric import group_elimination_rate
 from .simulate import BattleResult, _summarize_time
@@ -122,7 +122,7 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
     T = float(scene.T) * float(t_scale)
     defense_r = scfg["battlefield"]["defense_radius_m"]
     # 【V2-P6】威胁特征集（配置可切；缺省为 v1 口径）
-    threat_cfg = features_from_config(scfg)
+    THREAT_OPT = threat_options(scfg)
     # 【V2-P6】紧迫性加权系数（0 = 关闭；>0 时算法看到的价值 = v·(1+β·urgency)）
     URGENCY_BETA = float(((scfg.get("perception") or {}).get("threat") or {})
                          .get("urgency_beta", 0.0))
@@ -141,6 +141,7 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
 
     res = BattleResult(seed=scene.seed, algo=algo.name, n_enemy=scene.n_enemy)
     res.n_inflight_lost = 0
+    res.n_unresolved = 0        # 战局上限时仍未了结的敌机数（记账核对用）
 
     n_wave_done = 0
     t = 0.0
@@ -157,6 +158,9 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
             p_of[u.id], v_of[u.id] = u.p_kill, u.value
             type_of[u.id] = getattr(u, "type_name", "")
 
+    correct_r = float(((scfg.get("heading") or {})
+                       .get("correct_range_frac", 0.0) or 0.0)) * float(scene.R)
+
     def _advance(dt: float):
         """推进敌机；判定是否在本区间内越过防线。
 
@@ -170,6 +174,15 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
             return
         for eid in list(active.keys()):
             e = active[eid]
+            # 【V2-P6-2】斜插进入内圈后转向基地：否则 θ 较大的群会"擦肩而过"、
+            #   永远进不了防线（R=3000 时 θ=65° 的横偏达 2719 m > 700 m）。
+            rn = float(np.linalg.norm(e.pos))
+            # 转向条件：① 已进入内圈（correct_r）② 或**已不再接近基地**（径向速度转正，
+            #   即擦肩而过）。只判半径会漏掉大角度群——它们在外圈就开始远离。
+            outward = float(np.dot(e.vel, e.pos)) >= 0.0
+            if (correct_r > 0 and rn < correct_r) or outward:
+                r_hat = e.pos / (rn + 1e-12)
+                e.vel = -float(getattr(e, "speed", np.linalg.norm(e.vel))) * r_hat
             p = e.pos
             v = e.vel
             if float(p @ p) <= defense_r * defense_r:
@@ -249,7 +262,7 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
         eids = list(active.keys())
         fids = list(pool.keys())
         tracker.update(eids, np.vstack([active[i].pos for i in eids]))
-        groups = topsis(list(tracker.groups.values()), active, *threat_cfg)
+        groups = topsis(list(tracker.groups.values()), active, **THREAT_OPT)
         st = State(t=now, enemies=dict(active), groups=groups,
                    pool=dict(pool), frozen_ids=[],
                    urgency_beta=URGENCY_BETA, defense_radius=defense_r)
@@ -364,6 +377,7 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
         _advance(nxt - t)
         t = nxt
 
+    res.n_unresolved = len(active)   # 仍未歼灭/未突防的敌机
     # 战局结束：结算所有仍需结算的在途打击（覆盖"时间到了但飞机还在飞"的情形）
     _resolve(t + 1e9)
     res.n_wasted = sum(1 for (ta, _, _, _) in inflight if ta > t)

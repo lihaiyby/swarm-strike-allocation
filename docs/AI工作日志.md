@@ -53,6 +53,38 @@
 
 ## 日志
 
+### 2026-12-07 10:30 · 场景 v3：按群角色赋型 + 半径/航向/规模多样化
+
+**任务**：V2-P6-2。让"敌群之间"真正有几何与速度差异，使老师第 8 条（考虑速度、方向）可体现。
+
+**改动**
+
+| 文件 | 类型 | 说明 |
+|---|---|---|
+| `config/scenario.yaml` | 修改 | 新增 `group_roles` / `waves.role_plan` / `heading` / `cluster.radius_jitter_frac`；`size_jitter` 0.20→0.35；`perception.threat` 增 `normalize: minmax`、`weight_mode: equal` |
+| `scenario/wave.py` | 修改 | 新增 `_pick_heading` / `_velocity_from_heading` / `_assign_by_roles`；`_pick_centers` 支持半径抖动；航向**按团**抽取 |
+| `scenario/generator.py` | 修改 | `gen_wave(..., wave_idx=wi)` |
+| `simulation/des.py` | 修改 | 进入 0.55R 或径向速度转正时**转向基地**；新增 `n_unresolved` 记账 |
+| `perception/topsis.py` | 修改 | 新增 `_minmax` / `_weights` / `threat_options`；`topsis` 支持 `normalize` / `weight_mode` |
+
+**验证**
+
+- `pytest` → **97 passed**
+- 群价值 CV 0.300→**0.587**；半径 CV 0.001→**0.052**；速度 CV 0.017→**0.051**；Spearman 0.994→**0.628**
+- 记账核对：歼灭+突防+未了结 = 敌机总数（10/10 场景通过）
+- 五档场景库已重生成，旧版备份 `data/_v2_scenes/`（不入库）
+
+**结论**
+
+1. **场景改动能拉开价值/半径方差，但拉不开速度**（速度带仍是 50~60，待定是否按建议 1 调整）；
+2. **真正让威胁与价值脱钩的是"minmax + 等权"**：熵权法放大高方差项，越用越"只看价值"（0.994 vs 0.628）；
+3. 航向偏置有几何陷阱（θ=65° 时横偏 2719 m > 700 m 防线），必须配"转向基地"否则敌机永远进不了防线。
+
+**提交**：待填
+**推送**：待填
+
+---
+
 ### 2026-11-27 18:40 · P6：速度与方向纳入威胁/目标函数——机制建成但场景无信息量
 
 **任务**：落实老师建议第 8 条（分配要考虑价值、速度、**速度方向**）。

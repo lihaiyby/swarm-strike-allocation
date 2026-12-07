@@ -60,7 +60,8 @@ def gen_scene(seed: int, idx: int, scfg: dict, type_cfgs: list, fcfg: dict,
 
     waves, next_id = [], 0
     for wi, (frac, nw) in enumerate(zip(scfg["waves"]["times_frac"], wave_ns)):
-        wave, next_id = gen_wave(rng, frac * T, nw, R, scfg, type_cfgs, next_id)
+        wave, next_id = gen_wave(rng, frac * T, nw, R, scfg, type_cfgs, next_id,
+                                 wave_idx=wi)
         waves.append(wave)
 
     # 我方部署：V2 起支持"环形发射平台 + 垂直升空"；缺省仍为内球面均匀（v1 兼容）

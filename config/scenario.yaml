@@ -10,6 +10,34 @@ waves:
   times_frac: [0.0, 0.333333, 0.666667]  # 0, T/3, 2T/3
   groups_per_wave: 6                # 每波 6 群、随机方向
   split: equal                      # 三波均分总敌机数
+  # 【V2-P6-2】每波的角色配比（长度须 = groups_per_wave）。不填则退回"逐机随机抽类型"。
+  #   战术含义（2026-12-07 定）：
+  #     第 1 波 = 侦察先行（试探、暴露防空）
+  #     第 2 波 = 主力 + 重型破阵（重装随主攻进入，不殿后）
+  #     第 3 波 = 饱和压制（低成本自杀机数量压上）
+  role_plan:
+    - [recon_group, recon_group, suicide_group, suicide_group, escort_group, heavy_group]
+    - [recon_group, suicide_group, suicide_group, suicide_group, escort_group, heavy_group]
+    - [suicide_group, suicide_group, suicide_group, suicide_group, escort_group, heavy_group]
+
+# 【V2-P6-2】群角色 → 机型配比（按群整群赋型，替代逐机随机抽）
+#   依据：真实编队按任务角色组队（COMAO），不会"每架独立掷骰子决定身份"。
+group_roles:
+  recon_group:   {recon: 1.0}                              # 全侦察：快、廉价
+  suicide_group: {suicide_strike: 1.0}                     # 全自杀：主力
+  escort_group:  {suicide_strike: 0.6, fighter: 0.4}       # 护航
+  heavy_group:   {area_damage: 0.5, fighter: 0.5}          # 破阵重装
+
+# 【V2-P6-2】航向：不再严格指向球心，允许侧向偏置，但**限制在 max_angle_deg 内**
+#   偏置角 θ 为与径向的夹角；接近速率 = v·cosθ，故 θ=65° 时仍保留 42% 径向分量。
+heading:
+  max_angle_deg: 65        # 硬上限：超过则截断
+  # 斜插群进入 0.55R 内后转向基地（否则大角度群会擦肩而过、永远进不了防线）
+  correct_range_frac: 0.55
+  modes:                   # 三种模式的抽样比例与角度范围
+    straight: {p: 0.60, angle_deg: [0, 0]}
+    oblique:  {p: 0.25, angle_deg: [30, 45]}
+    wide:     {p: 0.15, angle_deg: [55, 65]}
 
 enemy_count:
   n_min: 100                        # 每个场景 n 随机取 100~150
@@ -17,9 +45,10 @@ enemy_count:
 
 cluster:
   sigma_m: [150, 250]               # 高斯团扩散半径（团内间距百米级）
-  size_jitter: 0.2                  # 每群数量 = 该波/6 ±20% 随机扰动
+  size_jitter: 0.35                 # 每群数量 = 该波/6 ±35% 随机扰动（V2-P6-2：0.20→0.35）
   min_center_sep_sigma: 4.0         # 团心两两间距 ≥ 4σ
   noise_ratio: 0.05                 # 散点（噪点）占该波总数 5%，独立成群
+  radius_jitter_frac: 0.10          # 【V2-P6-2】团心入场半径 ±10% 抖动（原为固定 R）
 
 seeds: [1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009,
         1010, 1011, 1012, 1013, 1014, 1015, 1016, 1017, 1018, 1019,
@@ -45,6 +74,14 @@ perception:
     #   urgency 由"径向接近速率"在当前目标间归一化得到（含速度方向）。
     #   0 = 关闭（默认，结果与旧版一致）；实测 β=0.6 对部分算法有效（见进度记录）。
     urgency_beta: 0.0
+    # 【V2-P6-2】归一化与权重方案
+    #   normalize: vector（旧行为，保方差差异）/ minmax（**推荐**，抹掉方差差异）
+    #   weight_mode: entropy（熵权，会放大高方差项）/ equal / floor（熵权+下限）
+    #   实测：熵权+向量归一 → 威胁≈价值 Spearman 0.994；
+    #         等权+minmax   → **0.628**（综合考虑价值/速度/方向才真正生效）
+    normalize: minmax
+    weight_mode: equal
+    weight_floor: 0.0
 
 # 编制档位（P2.1，2026-10-29 决策 D1 = 保守方案）
 # 我方兵力 = ratio × n。3.0 为原方案（easy，默认、向后兼容）；
