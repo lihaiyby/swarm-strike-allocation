@@ -126,10 +126,54 @@ def _minmax(M: np.ndarray) -> np.ndarray:
     return (M - lo) / (hi - lo + 1e-12)
 
 
-def _weights(M: np.ndarray, mode: str = "entropy", floor: float = 0.0) -> np.ndarray:
-    """权重方案：entropy（熵权法）/ equal（等权）/ floor（熵权后再设下限）。"""
+def critic_weights(M: np.ndarray) -> np.ndarray:
+    """CRITIC 赋权：同时考虑**对比强度**与**指标冲突性**。
+
+    公式：$C_j = \\sigma_j \\cdot \\sum_k (1 - r_{jk})$，$w_j = C_j / \\sum C$。
+
+    与熵权法的关键差别：熵权只看"离散程度"，**指标越相关越被重复加权**；
+    CRITIC 用 $1-r_{jk}$ 惩罚冗余。我们的 `value` 与 `eta` 常常高度相关，
+    CRITIC 会把权重让给真正独立的那一维（如 `closure`）。
+    """
+    n = M.shape[1]
+    if M.shape[0] <= 1:
+        return np.full(n, 1.0 / n)
+    sd = M.std(axis=0, ddof=0)
+    if not np.isfinite(sd).all() or sd.sum() < 1e-12:
+        return np.full(n, 1.0 / n)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        C = np.corrcoef(M, rowvar=False)
+    C = np.nan_to_num(C, nan=0.0, posinf=0.0, neginf=0.0)
+    np.fill_diagonal(C, 1.0)
+    info = sd * (1.0 - C).sum(axis=0)
+    if not np.isfinite(info).all() or info.sum() < 1e-12:
+        return np.full(n, 1.0 / n)
+    return info / info.sum()
+
+
+def _weights(M: np.ndarray, mode: str = "entropy", floor: float = 0.0,
+             manual: list | None = None) -> np.ndarray:
+    """权重方案。
+
+    - ``entropy``：熵权法（只看离散程度，**会重复加权相关指标**）
+    - ``equal``：等权（把紧迫性放得过大，实测 10 架急冲群会压过 80 架群）
+    - ``critic``：**CRITIC**（离散程度 × 冲突性，惩罚冗余）
+    - ``combo``：熵权与 CRITIC 的几何平均再归一（兼顾两者）
+    - ``manual``：**人工权重**（AHP 式，按作战判断直接给定），需配 ``manual``
+    - ``floor``：熵权后设下限
+    """
+    if mode == "manual" and manual:
+        w = np.asarray(manual, dtype=float)
+        if len(w) == M.shape[1] and w.sum() > 0:
+            return w / w.sum()
     if mode == "equal":
         return np.full(M.shape[1], 1.0 / M.shape[1])
+    if mode == "critic":
+        return critic_weights(M)
+    if mode == "combo":
+        w1, w2 = entropy_weights(M), critic_weights(M)
+        w = np.sqrt(np.maximum(w1, 1e-12) * np.maximum(w2, 1e-12))
+        return w / w.sum() if w.sum() > 0 else np.full(M.shape[1], 1.0 / M.shape[1])
     w = entropy_weights(M)
     if mode == "floor" and floor > 0:
         w = np.maximum(w, floor)
@@ -153,13 +197,14 @@ def threat_options(scfg: dict) -> dict:
         normalize=str(th.get("normalize", "vector")),
         weight_mode=str(th.get("weight_mode", "entropy")),
         weight_floor=float(th.get("weight_floor", 0.0) or 0.0),
+        manual_weights=th.get("manual_weights"),
     )
 
 
 def topsis(groups: list, units: dict, features: list | None = None,
            defense_radius: float = 700.0,
            normalize: str = "vector", weight_mode: str = "entropy",
-           weight_floor: float = 0.0) -> list:
+           weight_floor: float = 0.0, manual_weights: list | None = None) -> list:
     """groups: list[Group]；units: {enemy_id: EnemyUnit}。回填 threat 并返回 groups。
 
     ``features`` 缺省为 ``DEFAULT_FEATURES``（与 v1 逐位一致）。
@@ -190,7 +235,7 @@ def topsis(groups: list, units: dict, features: list | None = None,
     else:
         S = M_pos / (np.linalg.norm(M_pos, axis=0, keepdims=True) + 1e-12)
 
-    w = _weights(M_pos, weight_mode, weight_floor)
+    w = _weights(M_pos, weight_mode, weight_floor, manual_weights)
 
     # TOPSIS：加权 → 正负理想解距离
     V = S * w

@@ -36,10 +36,19 @@ def _pick_centers(rng, R, k, sigma, min_sep_sigma, radius_jitter_frac=0.0):
 
 
 def _pick_heading(rng, heading_cfg):
-    """【V2-P6-2】抽一个航向偏置 (θ, φ)：θ 为与径向夹角，φ 为侧向方位。
+    """【V2-P6-2】抽一个**命中角** (θ_impact, φ)。
 
-    返回 ``(theta_rad, phi_rad)``；θ 被硬截断到 ``max_angle_deg``，
-    保证接近速率 ``v·cosθ`` 仍保留足够径向分量、最终能抵达防线。
+    为什么用"命中角"而不是"初始偏置角"：
+    若直接给定初始偏置 θ，直线飞行的横偏量为 r₀·sinθ，当 r₀·sinθ > R_d 时
+    **这条直线根本不与防线相交**（R=3000、θ=65° 时横偏 2719 m > 700 m），
+    敌机会擦肩而过、永远进不了防线。
+
+    改为给定**命中时刻的夹角** θ_impact（速度与半径的夹角），由几何关系：
+
+        横偏量  b = R_d · sin(θ_impact)
+        初始偏角 θ₀ = arcsin(b / r₀)
+
+    这样直线飞行**必然**在距离 R_d 处以 θ_impact 命中防线，不存在"飞不进来"的情形。
     """
     if not heading_cfg or not heading_cfg.get("modes"):
         return 0.0, 0.0
@@ -50,7 +59,7 @@ def _pick_heading(rng, heading_cfg):
         return 0.0, 0.0
     probs = probs / probs.sum()
     m = modes[names[int(rng.choice(len(names), p=probs))]]
-    lo, hi = m.get("angle_deg", [0, 0])
+    lo, hi = m.get("impact_deg", m.get("angle_deg", [0, 0]))
     theta = np.deg2rad(float(rng.uniform(lo, hi)))
     cap = np.deg2rad(float(heading_cfg.get("max_angle_deg", 65.0)))
     theta = min(theta, cap)
@@ -58,11 +67,20 @@ def _pick_heading(rng, heading_cfg):
     return float(theta), float(phi)
 
 
-def _velocity_from_heading(pos, speed, theta, phi):
-    """由偏置角 (θ, φ) 生成速度矢量：大体指向圆心，侧向偏 θ。"""
-    r_hat = pos / (np.linalg.norm(pos) + 1e-12)
-    if theta < 1e-9:
+def _velocity_from_heading(pos, speed, theta_impact, phi, defense_radius):
+    """由**命中角**生成速度矢量：直线飞行，在 R_d 处以 θ_impact 命中防线。
+
+    见 ``_pick_heading`` 的几何推导：``b = R_d·sinθ``，``θ₀ = arcsin(b/r₀)``。
+    """
+    r0 = float(np.linalg.norm(pos))
+    r_hat = pos / (r0 + 1e-12)
+    if theta_impact < 1e-9 or r0 <= defense_radius * 1.000001:
         return -speed * r_hat
+
+    b = defense_radius * np.sin(theta_impact)          # 横偏量（脱靶距离）
+    sin0 = min(b / r0, 1.0)                            # 初始偏角正弦
+    theta0 = np.arcsin(sin0)
+
     tmp = np.array([0.0, 0.0, 1.0])
     if abs(float(np.dot(tmp, r_hat))) > 0.9:
         tmp = np.array([1.0, 0.0, 0.0])
@@ -70,15 +88,15 @@ def _velocity_from_heading(pos, speed, theta, phi):
     u = u / (np.linalg.norm(u) + 1e-12)
     v = np.cross(r_hat, u)
     side = np.cos(phi) * u + np.sin(phi) * v
-    d = -np.cos(theta) * r_hat + np.sin(theta) * side
+    d = -np.cos(theta0) * r_hat + np.sin(theta0) * side
     d = d / (np.linalg.norm(d) + 1e-12)
     return speed * d
 
 
-def _heading_velocity(rng, pos, speed, heading_cfg):
+def _heading_velocity(rng, pos, speed, heading_cfg, defense_radius):
     """单机独立抽航向（噪点用；编队请用 ``_pick_heading`` + ``_velocity_from_heading``）。"""
     theta, phi = _pick_heading(rng, heading_cfg)
-    return _velocity_from_heading(pos, speed, theta, phi)
+    return _velocity_from_heading(pos, speed, theta, phi, defense_radius)
 
 
 def _assign_by_roles(rng, sizes, role_names, role_mix, type_cfgs, n_noise):
@@ -110,13 +128,29 @@ def _assign_by_roles(rng, sizes, role_names, role_mix, type_cfgs, n_noise):
 
 
 def _group_sizes(rng, n_cluster: int, k: int, jitter: float) -> list:
-    """每群数量 = n_cluster/k ± jitter 随机扰动，修正使总和 = n_cluster。"""
+    """每群数量 = n_cluster/k ± jitter 随机扰动，修正使总和 = n_cluster。
+
+    修正时**逐个**加减最大群（且不小于 1），避免把差额一次性压到某一群上导致它变成 0
+    （jitter 调到 0.35 后曾出现 `[9, 10, 0, 8, 11, 11]`）。
+    """
     base = n_cluster / k
-    sizes = [max(1, round(base * rng.uniform(1 - jitter, 1 + jitter))) for _ in range(k)]
+    sizes = [max(1, int(round(base * rng.uniform(1 - jitter, 1 + jitter))))
+             for _ in range(k)]
     diff = n_cluster - sum(sizes)
-    i = int(np.argmax(sizes))
-    sizes[i] += diff  # 余数归入最大群
+    guard = 0
+    while diff != 0 and guard < 10000:
+        guard += 1
+        if diff > 0:
+            sizes[int(np.argmax(sizes))] += 1
+            diff -= 1
+        else:
+            cand = [i for i, s in enumerate(sizes) if s > 1]
+            if not cand:
+                break
+            sizes[max(cand, key=lambda t: sizes[t])] -= 1
+            diff += 1
     assert all(s >= 1 for s in sizes), f"群数量非法: {sizes}"
+    assert sum(sizes) == n_cluster, f"群数量总和不对: {sum(sizes)} != {n_cluster}"
     return sizes
 
 
@@ -169,6 +203,7 @@ def gen_wave(rng: np.random.Generator, t: float, n_wave: int, R: float,
         types = _assign_types(rng, n_wave, type_cfgs)
 
     heading_cfg = scfg.get("heading")
+    R_d = float(scfg["battlefield"]["defense_radius_m"])
     # 【V2-P6-2】航向按"团"抽（编队同向飞行），噪点各自独立抽
     group_heading = [_pick_heading(rng, heading_cfg) for _ in range(k)]
     units = []
@@ -180,9 +215,9 @@ def gen_wave(rng: np.random.Generator, t: float, n_wave: int, R: float,
         ci = clusters[i]
         if ci >= 0:
             theta, phi = group_heading[ci]
-            vel = _velocity_from_heading(pos, speed, theta, phi)
+            vel = _velocity_from_heading(pos, speed, theta, phi, R_d)
         else:
-            vel = _heading_velocity(rng, pos, speed, heading_cfg)
+            vel = _heading_velocity(rng, pos, speed, heading_cfg, R_d)
         units.append(EnemyUnit(
             id=id_start + i, pos=pos, vel=vel, speed=speed,
             type_name=tc["name"], value=tc["value"], maneuver=tc["maneuver"],
