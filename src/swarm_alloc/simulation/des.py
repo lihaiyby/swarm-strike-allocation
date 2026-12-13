@@ -137,9 +137,19 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
     bt_of = {}
     P = defaultdict(float)
     hit = defaultdict(bool)
+    D = {}                     # 【V2-P3-2】损伤累积值（0~1）
+    degraded = set()           # 已进入"受损"状态的目标
+    dmg_cfg_ok = bool((model.kill_rule == "damage"))
     cum = defaultdict(int)
     inflight: list = []                                   # [(到达时刻, fid, eid, p_ij)]
 
+    from ..config import load as _load_cfg
+    _DAMAGE = dict((_load_cfg("eval").get("damage") or {}))
+    _DAMAGE.setdefault("beta_a", 2.0); _DAMAGE.setdefault("beta_b", 2.0)
+    _DAMAGE.setdefault("lo", 0.2); _DAMAGE.setdefault("hi", 0.8)
+    _DAMAGE.setdefault("damaged", 0.3); _DAMAGE.setdefault("disable", 0.7)
+    _DAMAGE.setdefault("speed_factor", 0.7); _DAMAGE.setdefault("threat_factor", 0.7)
+    _DAMAGE.setdefault("value_factor", 0.5); _DAMAGE.setdefault("lethality_factor", 0.8)
     res = BattleResult(seed=scene.seed, algo=algo.name, n_enemy=scene.n_enemy)
     res.base_initial = sum(
         float(getattr(u, "base_threat", 1.0)) * float(u.value)
@@ -238,12 +248,33 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
                 if rng.random() < pij:
                     hit[eid] = True
                 P[eid] = 1.0 if hit[eid] else 0.0
+            elif model.kill_rule == "damage":
+                # 【V2-P3-2】损伤累积：命中 → 加一个损伤量，不直接判死
+                if rng.random() < pij:
+                    dmg_cfg = _DAMAGE
+                    inc = float(rng.beta(dmg_cfg["beta_a"], dmg_cfg["beta_b"]))
+                    inc = dmg_cfg["lo"] + inc * (dmg_cfg["hi"] - dmg_cfg["lo"])
+                    D[eid] = min(1.0, D.get(eid, 0.0) + inc)
+                P[eid] = float(D.get(eid, 0.0))
+                # 进入"受损"状态：性能退化（只做一次）
+                if (dmg_cfg_ok and D.get(eid, 0.0) >= _DAMAGE["damaged"]
+                        and eid not in degraded):
+                    degraded.add(eid)
+                    sf = float(_DAMAGE["speed_factor"])
+                    e.speed = float(getattr(e, "speed", np.linalg.norm(e.vel))) * sf
+                    e.vel = e.vel * sf
             else:
                 P[eid] = 1.0 - (1.0 - P[eid]) * (1.0 - pij)
             if P[eid] >= model.kill_threshold:
                 res.a_gain += v_of[eid] * P[eid]
-                res.a_kill += v_of[eid]
-                res.base_kill += bt_of.get(eid, 1.0) * v_of[eid]
+                if model.kill_rule == "damage" and eid in degraded:
+                    res.a_kill += v_of[eid] * float(_DAMAGE["value_factor"])
+                    res.base_kill += (bt_of.get(eid, 1.0)
+                                      * float(_DAMAGE["threat_factor"])
+                                      * v_of[eid])
+                else:
+                    res.a_kill += v_of[eid]
+                    res.base_kill += bt_of.get(eid, 1.0) * v_of[eid]
                 res.n_destroyed += 1
                 killed_since_decision += 1
                 del active[eid]

@@ -6,6 +6,23 @@ kill_threshold: 0.9       # 歼灭判定：累积毁伤概率 ≥ 0.9 视为歼�
 #                  需要多跑几次取统计量；同一种子可复现
 kill_rule: monte_carlo
 monte_carlo_repeats: 10   # 蒙特卡洛建议重复次数（统计平均用；由实验脚本控制）
+# 【V2-P3-2】损伤累积判定（老师 2026-12-13：累计毁伤到阈值就判死不够真实）
+#   kill_rule: damage 时启用。每次"命中"不再直接判死，而是累加一个损伤量：
+#       D_j ← D_j + Uniform[lo,hi] · Beta(a,b) 归一化到 [lo,hi]
+#   状态：D < damaged → 完好；damaged ≤ D < disable → **受损**（减速/降威胁/降价值）；
+#         D ≥ disable → 失能（坠毁，计入歼灭）。
+#   传 p_ij 仍解释为"这一次打击是否命中"。
+damage:
+  beta_a: 2.0             # Beta 形状参数（2,2 → 均值 0.5、对称、双峰不明显）
+  beta_b: 2.0
+  lo: 0.20                # 单次命中最小损伤
+  hi: 0.80                # 单次命中最大损伤
+  damaged: 0.30           # 受损阈值
+  disable: 0.70           # 失能阈值（≥ 即坠毁）
+  speed_factor: 0.70      # 受损后速度倍率
+  threat_factor: 0.70     # 受损后对基地威胁倍率
+  value_factor: 0.50      # 受损后残余价值倍率（用于 a_kill 计分）
+  lethality_factor: 0.80  # 受损后对我方反击能力倍率
 quota:
   p_table: { "0.4": 5, "0.7": 2, "0.9": 1 }   # 达到 0.9 所需架数（校验用）
 # 【V2-P0-1】实时性口径（老师建议 2026-11-17）：

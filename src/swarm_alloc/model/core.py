@@ -33,6 +33,9 @@ class Model:
         #   expected      —— 期望值口径：P_j = 1 - Π(1-p_ij)，≥阈值即摧毁（v1 默认）
         #   monte_carlo   —— 每架次以 p_ij 独立抽样"是否击毁"，任一成功即摧毁
         self.kill_rule = str(eval_cfg.get("kill_rule", "expected"))
+        # 【V2-P3-2】损伤累积口径的配置（kill_rule == "damage" 时使用）
+        self.damage_cfg = dict(eval_cfg.get("damage") or {})
+        self._qcache = {}
 
     # ---- D6：距离衰减 ----
     def pair_p(self, p, dist):
@@ -75,12 +78,56 @@ class Model:
         """累积毁伤概率 P(k) = 1 - (1-p)^k。"""
         return 1.0 - (1.0 - p) ** k
 
-    @staticmethod
-    def quota(p: float, threshold: float = 0.9) -> int:
-        """达到期望毁伤 threshold 的最小架数 m = ceil(ln(1-threshold)/ln(1-p))。"""
+    def quota(self, p: float, threshold: float | None = None) -> int:
+        """达到"歼灭概率 threshold"所需的最小架数。
+
+        口径随 ``kill_rule`` 变化（2026-12-13 改为实例方法）：
+
+        - ``expected`` / ``monte_carlo``：命中即判毁，按二项式解析解
+          $m=\\lceil \\ln(1-\\theta)/\\ln(1-p)\\rceil$；
+        - ``damage``：**损伤累积**，需要累计损伤 ≥ ``disable`` 才失能，
+          $m$ 由蒙特卡洛数值求解（同一 $p$ 缓存，只算一次）。
+
+        这一步是必须的：若不重标定，损伤模型下"打满 2 架"只对应约 50% 失能概率，
+        会把两种判定口径的歼灭数差出一倍（实测 117 → 50）。
+        """
+        if threshold is None:
+            threshold = self.kill_threshold
         if p >= 1.0:
             return 1
+        if getattr(self, "kill_rule", "expected") == "damage":
+            return self._quota_damage(float(p), float(threshold))
         return int(np.ceil(np.log(1 - threshold) / np.log(1 - p)))
+
+    def _quota_damage(self, p: float, threshold: float) -> int:
+        """损伤累积口径下的配额：最小 k 使 P(Σ 损伤 ≥ disable) ≥ threshold。"""
+        cache = getattr(self, "_qcache", None)
+        if cache is None:
+            cache = self._qcache = {}
+        key = (round(p, 6), round(threshold, 6))
+        if key in cache:
+            return cache[key]
+
+        d = getattr(self, "damage_cfg", {}) or {}
+        lo = float(d.get("lo", 0.2))
+        hi = float(d.get("hi", 0.8))
+        a = float(d.get("beta_a", 2.0))
+        b = float(d.get("beta_b", 2.0))
+        dis = float(d.get("disable", 0.7))
+
+        rng = np.random.default_rng(20261213)
+        n = 20000
+        best = 1
+        for k in range(1, 13):
+            hits = rng.random((n, k)) < p
+            inc = lo + (hi - lo) * rng.beta(a, b, size=(n, k))
+            total = (inc * hits).sum(axis=1)
+            if float((total >= dis).mean()) >= threshold:
+                best = k
+                break
+            best = k + 1
+        cache[key] = best
+        return best
 
     # ---- 目标函数（文档 §4，= 指标 a） ----
     def objective(self, X: np.ndarray, values: np.ndarray, p_kill: np.ndarray) -> float:

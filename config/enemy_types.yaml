@@ -7,7 +7,7 @@ types:
     ratio: 0.30
     maneuver: 10
     p_kill: 0.4
-    speed_mps: [55, 60]
+    speed_mps: [56, 60]
     base_threat: 0.2       # 【V2-P6-3】只做侦察，对基地直接打击能力低
     lethality: null        # 对我方无杀伤
 
@@ -17,7 +17,7 @@ types:
     ratio: 0.50
     maneuver: 5
     p_kill: 0.7
-    speed_mps: [50, 55]
+    speed_mps: [49, 53]
     base_threat: 1.0       # 【V2-P6-3】主力打击力量，直接威胁基地
     lethality: null        # 目标是基地，不攻击我方无人机
 
@@ -27,7 +27,7 @@ types:
     ratio: 0.133           # 价值10档占20%，格斗:范围 = 2:1
     maneuver: 5
     p_kill: 0.7
-    speed_mps: [50, 55]
+    speed_mps: [45, 49]
     base_threat: 0.5       # 【V2-P6-3】打我方拦截机，间接削弱基地防御
     lethality: { mode: point, q: 0.2 }   # 遭遇时以概率 q 击落我方 1 架
 
@@ -37,7 +37,7 @@ types:
     ratio: 0.067
     maneuver: 2
     p_kill: 0.9
-    speed_mps: [50, 50]
+    speed_mps: [38, 42]
     base_threat: 0.5       # 【V2-P6-3】同上
     lethality: { mode: area, q: 0.5, radius_m: 100 }  # 半径 r 内以概率 q 杀伤我方
 
