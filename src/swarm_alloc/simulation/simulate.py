@@ -32,6 +32,12 @@ class BattleResult:
     algo: str
     a_gain: float = 0.0            # 期望毁伤价值 Σ v_j·P_j（模型目标函数，逐目标按 P 加权）
     a_kill: float = 0.0            # **歼灭价值** Σ v_j·[P_j ≥ 阈值]（按面值计，D3 主得分项）
+    # ---- 【V2-P6-3】基地威胁当量口径（"削弱打击能力"评价体系，体系 B）
+    base_initial: float = 0.0      # 全场景基地威胁当量 Σ(b_j·v_j)，常数
+    base_kill: float = 0.0         # 被歼灭者的基地威胁当量 Σ(b_j·v_j)·[被歼]
+    base_leak: float = 0.0         # 突防/未了结者的基地威胁当量
+    r_base: float = 0.0            # **基地威胁压制率** = base_kill / base_initial
+    d_base: float = 0.0            # 基地威胁压制效率 = base_kill / 出动架数
     b_threat: float = 0.0          # 威胁消除率（真值团 + 价值加权，见 evaluation/b_metric.py）
     b_num: float = 0.0             # b 的分子：被全歼的真值团价值之和
     b_den: float = 0.0             # b 的分母：场景总价值（常数，与算法无关）
@@ -109,8 +115,14 @@ def simulate(scene, algo, model, scfg, etcfg, realloc_on_loss: bool = True,
     hit = defaultdict(bool)                       # 【V2-P3】蒙特卡洛：是否已被某架次"击毁"
     p_of = {}                                     # enemy_id -> p_kill
     v_of = {}                                     # enemy_id -> value
+    bt_of = {}                                    # enemy_id -> base_threat（对基地威胁权重）
 
     res = BattleResult(seed=scene.seed, algo=algo.name, n_enemy=scene.n_enemy)
+    # 【V2-P6-3】体系 B：基地威胁当量初始值（常数）
+    res.base_initial = sum(
+        float(getattr(u, "base_threat", 1.0)) * float(u.value)
+        for w in scene.waves for u in w.units
+    ) or 1.0
     prev_t = 0.0
 
     # 【批注 B1-D】在途打击队列：(到达时刻, 敌机 id, 单架次毁伤概率)
@@ -128,6 +140,7 @@ def simulate(scene, algo, model, scfg, etcfg, realloc_on_loss: bool = True,
                 if P[eid] >= model.kill_threshold:
                     res.a_gain += v_of[eid] * P[eid]
                     res.a_kill += v_of[eid]
+                    res.base_kill += bt_of.get(eid, 1.0) * v_of[eid]
                     res.n_destroyed += 1
                     del active[eid]
             else:
@@ -154,6 +167,7 @@ def simulate(scene, algo, model, scfg, etcfg, realloc_on_loss: bool = True,
             for u in scene.waves[ti].units:
                 active[u.id] = _clone(u)
                 p_of[u.id], v_of[u.id] = u.p_kill, u.value
+                bt_of[u.id] = float(getattr(u, "base_threat", 1.0))
 
         if not active or not pool:
             res.history.append(dict(t=t, n_field=len(active), n_pool=len(pool),
@@ -272,6 +286,7 @@ def simulate(scene, algo, model, scfg, etcfg, realloc_on_loss: bool = True,
                     if P[eid] >= model.kill_threshold:
                         res.a_gain += v_of[eid] * P[eid]
                         res.a_kill += v_of[eid]      # 歼灭价值：按面值计，不乘 P
+                        res.base_kill += bt_of.get(eid, 1.0) * v_of[eid]
                         res.n_destroyed += 1
                         del active[eid]
 
@@ -312,6 +327,10 @@ def simulate(scene, algo, model, scfg, etcfg, realloc_on_loss: bool = True,
     b, num, den = group_elimination_rate(
         P, scene.ground_truth_groups(), all_values, model.kill_threshold)
     res.b_threat, res.b_num, res.b_den = b, num, den
+    # 【V2-P6-3】体系 B：突防/未了结的基地威胁当量 + 压制率 + 压制效率
+    res.base_leak = res.base_initial - res.base_kill
+    res.r_base = res.base_kill / max(res.base_initial, 1e-9)
+    res.d_base = res.base_kill / max(res.n_used, 1)
     res.d_cost = res.a_gain / max(res.n_used, 1)
     # 【批注 B1】形式 C：距离代价后的净收益
     res.a_net = res.a_gain - (model.distance_cost_c * res.sum_dist

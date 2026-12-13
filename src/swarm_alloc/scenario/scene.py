@@ -17,6 +17,7 @@ class EnemyUnit:
     p_kill: float        # 我方单机对其毁伤概率
     is_noise: bool       # 是否为散点（噪点，独立成群）
     cluster: int         # 生成时的团编号（-1 = 噪点）
+    base_threat: float = 1.0   # 【V2-P6-3】对该机"打击我方基地能力"的贡献权重
 
 
 @dataclass

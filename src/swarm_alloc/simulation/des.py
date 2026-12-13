@@ -134,12 +134,17 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
     cruise = {fu.id: float(getattr(fu, "speed", 60.0)) for fu in scene.friendly}
     active: dict = {}                                     # 在空敌机
     p_of, v_of, type_of = {}, {}, {}
+    bt_of = {}
     P = defaultdict(float)
     hit = defaultdict(bool)
     cum = defaultdict(int)
     inflight: list = []                                   # [(到达时刻, fid, eid, p_ij)]
 
     res = BattleResult(seed=scene.seed, algo=algo.name, n_enemy=scene.n_enemy)
+    res.base_initial = sum(
+        float(getattr(u, "base_threat", 1.0)) * float(u.value)
+        for w in scene.waves for u in w.units
+    ) or 1.0
     res.n_inflight_lost = 0
     res.n_unresolved = 0        # 战局上限时仍未了结的敌机数（记账核对用）
 
@@ -156,6 +161,7 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
         for u in scene.waves[k].units:
             active[u.id] = _clone(u)
             p_of[u.id], v_of[u.id] = u.p_kill, u.value
+            bt_of[u.id] = float(getattr(u, "base_threat", 1.0))
             type_of[u.id] = getattr(u, "type_name", "")
 
     correct_r = float(((scfg.get("heading") or {})
@@ -187,6 +193,7 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
             v = e.vel
             if float(p @ p) <= defense_r * defense_r:
                 res.n_leaked += 1
+                res.base_leak += bt_of.get(eid, 1.0) * v_of.get(eid, 0.0)
                 del active[eid]
                 continue
             a = float(v @ v)
@@ -202,6 +209,7 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
             t_hit = (-b - root) / (2.0 * a)
             if 0.0 < t_hit <= dt + _EPS_T:
                 res.n_leaked += 1
+                res.base_leak += bt_of.get(eid, 1.0) * v_of.get(eid, 0.0)
                 del active[eid]
             else:
                 e.pos = p + v * dt
@@ -235,6 +243,7 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
             if P[eid] >= model.kill_threshold:
                 res.a_gain += v_of[eid] * P[eid]
                 res.a_kill += v_of[eid]
+                res.base_kill += bt_of.get(eid, 1.0) * v_of[eid]
                 res.n_destroyed += 1
                 killed_since_decision += 1
                 del active[eid]
@@ -377,9 +386,14 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
         _advance(nxt - t)
         t = nxt
 
-    res.n_unresolved = len(active)   # 仍未歼灭/未突防的敌机
+    res.n_unresolved = len(active)
+    for _e in list(active.keys()):
+        res.base_leak += bt_of.get(_e, 1.0) * v_of.get(_e, 0.0)   # 仍未歼灭/未突防的敌机
     # 战局结束：结算所有仍需结算的在途打击（覆盖"时间到了但飞机还在飞"的情形）
     _resolve(t + 1e9)
+    # 【V2-P6-3】体系 B：基地威胁压制率 / 压制效率
+    res.r_base = res.base_kill / max(res.base_initial, 1e-9)
+    res.d_base = res.base_kill / max(res.n_used, 1)
     res.n_wasted = sum(1 for (ta, _, _, _) in inflight if ta > t)
     for eid, e in active.items():
         res.a_gain += v_of[eid] * P[eid]
