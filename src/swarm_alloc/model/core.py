@@ -13,6 +13,8 @@ class Model:
         self.range_decay_on = bool(rd.get("enabled", False))
         self.range_lambda = float(rd.get("lambda", 2.0))
         self.ref_range = float(rd.get("ref_range_m", 3000.0))
+        # 【V2-P3-3】距离衰减口径：relative（旧，按目标内归一）/ absolute（绝对距离，物理正确）
+        self.range_decay_mode = str(rd.get("mode", "relative"))
         # ---- D6b：硬射程（δ_ij 超过 hard_frac 的机**不可达**，p_ij = 0）
         self.hard_frac = float(rd.get("hard_frac", 0.0))
         # ---- 【批注 B4】资源不足时的优先顺序：value（Long 版）/ threat（旧口径）
@@ -50,19 +52,28 @@ class Model:
         return np.asarray(p) * np.exp(-self.range_lambda * np.asarray(dist) / self.ref_range)
 
     def pair_p_matrix(self, p_kill, dmat: np.ndarray) -> np.ndarray:
-        """(我机 × 目标) 的实际毁伤概率矩阵，**相对距离**口径。
+        """(我机 × 目标) 的实际毁伤概率矩阵。
 
-        ``p_ij = p_j · exp(-λ · δ_ij)``，其中
-        ``δ_ij = (d_ij - d_j^min) / (d_j^max - d_j^min)`` ∈ [0, 1]
+        两种口径（``range_decay.mode``）：
 
-        含义：**对每个目标，最近的那架机不受罚（p 保持原值），越远的机衰减越多。**
+        - ``relative``（旧，默认）：``p_ij = p_j·exp(-λ·δ_ij)``，
+          ``δ=(d_ij-d_j^min)/(d_j^max-d_j^min)`` **按目标内归一**。
+          问题：最近的机永远满值，绝对距离从不进入公式。
+        - ``absolute``（【V2-P3-3】更贴合物理，**采用**）：
+          ``p_ij = p_j·exp(-λ·d_ij/d0)``，直接按绝对距离衰减。
+          含义：发射时离目标越远（飞行越久、制导误差越大），单架次成功概率越低。
 
-        D6b：若 ``hard_frac > 0``，则 ``δ_ij > hard_frac`` 的机**不可达**，``p_ij = 0``。
-        这一步把"配错机"从"打得少"升级为"打不到"——即可行性约束而非概率折扣。
+        D6b：若 ``hard_frac > 0``，则相对距离 δ 超过 hard_frac 的机不可达（仅 relative 口径）。
         """
         p = np.asarray(p_kill, dtype=float)[None, :]
         if not self.range_decay_on:
             return np.broadcast_to(p, dmat.shape).astype(float).copy()
+        if self.range_decay_mode == "absolute":
+            # 【V2-P3-3】以 ref_range 为基准归一：d=d0 处 p_ij = p_j（p_j 定义为参考距离处的单发毁伤）
+            #   形式 p_ij = p_j·exp(-λ·(d-d0)/d0)，并截断到 ≤ p_j
+            d = np.asarray(dmat, dtype=float)
+            out = p * np.exp(-self.range_lambda * (d - self.ref_range) / self.ref_range)
+            return np.minimum(out, p)
         dmin = dmat.min(axis=0, keepdims=True)
         dmax = dmat.max(axis=0, keepdims=True)
         span = np.maximum(dmax - dmin, 1.0)          # 防止除零（所有机几乎等距时）

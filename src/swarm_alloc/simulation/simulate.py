@@ -55,6 +55,8 @@ class BattleResult:
     n_leaked: int = 0
     n_lost: int = 0
     n_used: int = 0
+    n_unique_used: int = 0
+    n_recalled: int = 0
     # ---- 【批注 B1/B3】诊断字段
     sum_dist: float = 0.0          # 累计 Σ d_ij·x_ij（米）；用于距离代价项
     a_net: float = 0.0             # 距离代价后收益 = a_gain − c·Σd

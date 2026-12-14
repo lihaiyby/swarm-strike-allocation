@@ -48,25 +48,24 @@ def _clone(u):
     return v
 
 
-def _intercept_time(p0, e0, ev, v: float) -> float:
-    """直线迎头拦截所需时间（秒）。
+def _intercept_time(p0, e0, ev, v: float, kill_radius: float = 0.0) -> float:
+    """我方直线飞向敌机、**到相距 kill_radius 以内**所需的时间（秒）。
 
-    敌我**同时在飞**：我方从 ``p0`` 以速度 ``v`` 直线飞向拦截点，敌机从 ``e0``
-    以恒速矢量 ``ev`` 继续飞。令两者在 $t$ 时刻相遇：
+    敌我同时在飞：令 $|(e_0 + E t) - (p_0 + v t)| = r_{\text{kill}}$
+    （我方以速度 v 沿两者连线方向直飞），解二次方程：
 
-        |D + E·t| = v·t,  D = e0 − p0, E = ev
-      → (|E|² − v²)·t² + 2(D·E)·t + |D|² = 0
+        ((E - v·u)·(E - v·u)) … 简化形式见实现
 
-    取最小的正根。若 $v \\le |E|$ 且敌机在远离，可能无正根，返回 ``inf``。
+    旧口径取 $r_{\text{kill}}=0$（必须同点相遇）。新口径 $r_{\text{kill}}=d_x>0$：
+    我机只需进入敌机的"可杀伤半径"即可开火——这也更贴近实际（自杀式无人机有引信半径）。
 
-    这与"把目标当成静止、用 d/v 估时"的差别很大：敌人朝我方飞来时，
-    相对接近速度是 $v+|E|$，时间约减半。
+    返回最小正根；无解返回 inf。
     """
     D = np.asarray(e0, dtype=float) - np.asarray(p0, dtype=float)
     E = np.asarray(ev, dtype=float)
     a = float(E @ E) - v * v
     b = 2.0 * float(D @ E)
-    c = float(D @ D)
+    c = float(D @ D) - kill_radius * kill_radius
     if abs(a) < 1e-9:
         return -c / b if abs(b) > 1e-12 else float("inf")
     disc = b * b - 4.0 * a * c
@@ -121,6 +120,7 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
     # t_scale：战局时长倍率（实验用；敌机速度不变，只把 T 与其派生的波次时刻同步放大）
     T = float(scene.T) * float(t_scale)
     defense_r = scfg["battlefield"]["defense_radius_m"]
+    kill_radius = float((scfg.get("intercept") or {}).get("kill_radius_m", 0.0) or 0.0)
     # 【V2-P6】威胁特征集（配置可切；缺省为 v1 口径）
     THREAT_OPT = threat_options(scfg)
     # 【V2-P6】紧迫性加权系数（0 = 关闭；>0 时算法看到的价值 = v·(1+β·urgency)）
@@ -130,7 +130,9 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
     lethality = {t["name"]: t["lethality"] for t in etcfg["types"] if t.get("lethality")}
     wave_times = [f * T for f in scfg["waves"]["times_frac"]]
 
-    pool = {fu.id: fu for fu in scene.friendly}          # 未出击的机
+    pool = {fu.id: fu for fu in scene.friendly}
+    used_fids = set()          # 【V2-P3-4】去重：被出动过的我机 id
+    all_friendly = {fu.id: fu for fu in scene.friendly}   # 【V2-P3-4】召回时还回          # 未出击的机
     cruise = {fu.id: float(getattr(fu, "speed", 60.0)) for fu in scene.friendly}
     active: dict = {}                                     # 在空敌机
     p_of, v_of, type_of = {}, {}, {}
@@ -156,7 +158,8 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
         for w in scene.waves for u in w.units
     ) or 1.0
     res.n_inflight_lost = 0
-    res.n_unresolved = 0        # 战局上限时仍未了结的敌机数（记账核对用）
+    res.n_unresolved = 0
+    res.n_recalled = 0          # 【V2-P3-4】目标已解决而被召回的在途架次        # 战局上限时仍未了结的敌机数（记账核对用）
 
     n_wave_done = 0
     t = 0.0
@@ -233,8 +236,13 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
                 keep.append((ta, fid, eid, pij))
                 continue
             if eid not in active:
-                res.n_strike_void += 1
-                continue                                  # 目标已被别的架次解决
+                # 【V2-P3-4】目标已被解决 → 这架还没到达的我机**召回资源池**（可再次出动）
+                if fid not in pool:
+                    pool[fid] = all_friendly[fid]
+                    res.n_recalled += 1
+                else:
+                    res.n_strike_void += 1
+                continue
             e = active[eid]
             # 1) 敌机防御火力：可能先把这架我机打掉
             q = _defense_fire_prob(lethality, type_of.get(eid, ""))
@@ -278,6 +286,17 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
                 res.n_destroyed += 1
                 killed_since_decision += 1
                 del active[eid]
+                # 【V2-P3-4】目标已死 → 同目标的在途架次全部召回
+                still = []
+                for item in keep:
+                    if item[2] == eid:
+                        _f = item[1]
+                        if _f not in pool:
+                            pool[_f] = all_friendly[_f]
+                            res.n_recalled += 1
+                    else:
+                        still.append(item)
+                keep = still
         inflight = keep
 
     def _should_decide(now: float) -> bool:
@@ -359,7 +378,7 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
                 continue
             v = max(cruise.get(fid, 60.0), 1e-6)
             # 【修正 1】敌我同时在飞 → 按直线迎头拦截解相遇时间（不再把目标当静止）
-            t_int = _intercept_time(fpos[i], epos[j], active[eid].vel, v)
+            t_int = _intercept_time(fpos[i], epos[j], active[eid].vel, v, kill_radius)
             ta = now + t_climb + t_int
             # 【规则】可行性判定：拦截必须发生在**敌机越过防线之前**
             #   （end_mode="engagement" 的主判据；不再用全局 T 当硬截止）
@@ -377,6 +396,7 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
                 continue
             pool.pop(fid, None)
             res.n_used += 1
+            used_fids.add(fid)
             res.sum_dist += float(dmat[i, j])
             pij = float(ppair[i, j]) if ppair is not None else float(p_of[eid])
             inflight.append((ta, fid, eid, pij))
@@ -418,6 +438,7 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
         t = nxt
 
     res.n_unresolved = len(active)
+    res.n_unique_used = len(used_fids)
     for _e in list(active.keys()):
         res.base_leak += bt_of.get(_e, 1.0) * v_of.get(_e, 0.0)   # 仍未歼灭/未突防的敌机
     # 战局结束：结算所有仍需结算的在途打击（覆盖"时间到了但飞机还在飞"的情形）

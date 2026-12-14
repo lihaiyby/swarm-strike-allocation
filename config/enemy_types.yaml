@@ -8,7 +8,7 @@ types:
     maneuver: 10
     p_kill: 0.4
     speed_mps: [56, 60]
-    base_threat: 0.2       # 【V2-P6-3】只做侦察，对基地直接打击能力低
+    base_threat: 0.1       # 【V2-P6-3】只做侦察，对基地直接打击能力低
     lethality: null        # 对我方无杀伤
 
   - name: suicide_strike   # 对基地型——自杀攻击型（主力威胁）
@@ -28,7 +28,7 @@ types:
     maneuver: 5
     p_kill: 0.7
     speed_mps: [45, 49]
-    base_threat: 0.5       # 【V2-P6-3】打我方拦截机，间接削弱基地防御
+    base_threat: 0.2       # 【V2-P6-3/V2-P6-4】打我方拦截机，对基地无直接威胁
     lethality: { mode: point, q: 0.2 }   # 遭遇时以概率 q 击落我方 1 架
 
   - name: area_damage      # 对拦截机型——范围伤害型
@@ -38,7 +38,7 @@ types:
     maneuver: 2
     p_kill: 0.9
     speed_mps: [38, 42]
-    base_threat: 0.5       # 【V2-P6-3】同上
+    base_threat: 0.25      # 【V2-P6-3/V2-P6-4】同上
     lethality: { mode: area, q: 0.5, radius_m: 100 }  # 半径 r 内以概率 q 杀伤我方
 
 # 校验：ratio 合计 = 0.30 + 0.50 + 0.133 + 0.067 = 1.00

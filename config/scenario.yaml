@@ -1,4 +1,7 @@
 # 战场与场景生成参数（方案04-v3，2026-09-06 评审确认）
+# 【V2-P3-3】拦截判据：只有我机与敌机距离 ≤ kill_radius_m 才进入能不能打中的判定
+intercept:
+  kill_radius_m: 50.0
 battlefield:
   R_choices_m: [3000, 4000, 5000]   # 战场半径，50 个场景三档均匀轮换
   defense_radius_m: 700             # 基地防线（内球面）半径
