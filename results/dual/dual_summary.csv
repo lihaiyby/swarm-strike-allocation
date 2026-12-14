@@ -1,0 +1,5 @@
+tier,rule,algo,n,a_kill,b,d_cost,r_base,d_base,destroyed,leaked,used,void,t_mean_ms,t_max_ms
+easy,damage,greedy,2,122.25,0.106,0.64,0.247,0.455,43.0,85.0,383.5,81.0,1.183,3.912
+easy,damage,ssdr_cbba,2,117.25,0.203,0.629,0.24,0.446,41.0,87.0,382.0,77.0,0.783,9.467
+easy,monte_carlo,greedy,2,615.5,0.546,1.662,0.88,1.662,115.5,12.5,375.5,151.0,0.861,8.079
+easy,monte_carlo,ssdr_cbba,2,627.5,0.643,1.852,0.895,1.852,114.5,13.5,339.5,139.0,1.408,19.292
