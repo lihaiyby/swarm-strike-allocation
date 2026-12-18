@@ -130,9 +130,16 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
     lethality = {t["name"]: t["lethality"] for t in etcfg["types"] if t.get("lethality")}
     wave_times = [f * T for f in scfg["waves"]["times_frac"]]
 
-    pool = {fu.id: fu for fu in scene.friendly}
+    def _clone_friendly(fu):
+        g = copy.copy(fu)
+        g.pos = np.asarray(fu.pos, dtype=float).copy()
+        return g
+
+    all_friendly = {fu.id: _clone_friendly(fu) for fu in scene.friendly}
+    pool = dict(all_friendly)   # 未出击的机
     used_fids = set()          # 【V2-P3-4】去重：被出动过的我机 id
-    all_friendly = {fu.id: fu for fu in scene.friendly}   # 【V2-P3-4】召回时还回          # 未出击的机
+    flight: dict = {}          # 【V2-P3-4b】fid -> (t0, p0, u_dir, speed, t_int)
+    delayed: list = []         # 【V2-P3-4b】待重分配（原目标已毁/已突防）的我机 id
     cruise = {fu.id: float(getattr(fu, "speed", 60.0)) for fu in scene.friendly}
     active: dict = {}                                     # 在空敌机
     p_of, v_of, type_of = {}, {}, {}
@@ -180,6 +187,29 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
     correct_r = float(((scfg.get("heading") or {})
                        .get("correct_range_frac", 0.0) or 0.0)) * float(scene.R)
 
+    def _recall_for(eid, now):
+        """【V2-P3-4b】目标已解决（被歼或突防）→ 其所有在途架次召回。"""
+        nonlocal inflight
+        keep = []
+        for ta, fid, e2, pij in inflight:
+            if e2 == eid:
+                _recall(fid, now)
+            else:
+                keep.append((ta, fid, e2, pij))
+        inflight = keep
+
+    def _recall(fid, now):
+        """【V2-P3-4b】把在途我机从原航线**转出**：按当前飞行位置重新入池，可加入别的编队。"""
+        info = flight.pop(fid, None)
+        fu = all_friendly[fid]
+        if info is not None:
+            t0, p0, u, v, t_int = info
+            dt = max(0.0, min(now - t0, t_int))
+            fu.pos = np.asarray(p0 + u * v * dt, dtype=float)
+        if fid not in pool:
+            pool[fid] = fu
+            res.n_recalled += 1
+
     def _advance(dt: float):
         """推进敌机；判定是否在本区间内越过防线。
 
@@ -208,6 +238,7 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
                 res.n_leaked += 1
                 res.base_leak += bt_of.get(eid, 1.0) * v_of.get(eid, 0.0)
                 del active[eid]
+                _recall_for(eid, t + dt)
                 continue
             a = float(v @ v)
             if a < 1e-12:
@@ -224,6 +255,7 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
                 res.n_leaked += 1
                 res.base_leak += bt_of.get(eid, 1.0) * v_of.get(eid, 0.0)
                 del active[eid]
+                _recall_for(eid, t + dt)
             else:
                 e.pos = p + v * dt
 
@@ -236,12 +268,8 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
                 keep.append((ta, fid, eid, pij))
                 continue
             if eid not in active:
-                # 【V2-P3-4】目标已被解决 → 这架还没到达的我机**召回资源池**（可再次出动）
-                if fid not in pool:
-                    pool[fid] = all_friendly[fid]
-                    res.n_recalled += 1
-                else:
-                    res.n_strike_void += 1
+                # 【V2-P3-4b】目标已被解决 → 这架在途我机按当前位置被召回，可加入别的编队
+                _recall(fid, now)
                 continue
             e = active[eid]
             # 1) 敌机防御火力：可能先把这架我机打掉
@@ -249,7 +277,9 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
             if q > 0 and rng.random() < q:
                 res.n_lost += 1
                 lost_since_decision += 1
+                flight.pop(fid, None)
                 continue
+            flight.pop(fid, None)
             # 2) 命中结算
             res.n_strike_hit += 1
             if model.kill_rule == "monte_carlo":
@@ -290,10 +320,7 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
                 still = []
                 for item in keep:
                     if item[2] == eid:
-                        _f = item[1]
-                        if _f not in pool:
-                            pool[_f] = all_friendly[_f]
-                            res.n_recalled += 1
+                        _recall(item[1], now)
                     else:
                         still.append(item)
                 keep = still
@@ -377,9 +404,11 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
             if fid not in pool:
                 continue
             v = max(cruise.get(fid, 60.0), 1e-6)
+            # 【V2-P3-4b】召回后再次出动的机已在空中：不再计升空耗时
+            climb_eff = 0.0 if fid in used_fids else t_climb
             # 【修正 1】敌我同时在飞 → 按直线迎头拦截解相遇时间（不再把目标当静止）
             t_int = _intercept_time(fpos[i], epos[j], active[eid].vel, v, kill_radius)
-            ta = now + t_climb + t_int
+            ta = now + climb_eff + t_int
             # 【规则】可行性判定：拦截必须发生在**敌机越过防线之前**
             #   （end_mode="engagement" 的主判据；不再用全局 T 当硬截止）
             if not np.isfinite(t_int):
@@ -388,12 +417,19 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
             r_e = float(np.linalg.norm(epos[j]))
             u_e = float(np.linalg.norm(active[eid].vel)) or 1e-9
             t_to_def = max((r_e - defense_r), 0.0) / u_e
-            if t_climb + t_int > t_to_def + _EPS_T:
+            if climb_eff + t_int > t_to_def + _EPS_T:
                 res.n_strike_late += 1          # 赶在敌机突防之前拦不住
                 continue
             if end_mode == "fixed_t" and ta > T + _EPS_T:
                 res.n_strike_late += 1
                 continue
+            # 【V2-P3-4b】记录飞行轨迹：t0 起飞、p0 起点、u 方向、v 速度、t_int 飞行时间
+            p1 = epos[j] + np.asarray(active[eid].vel, dtype=float) * t_int
+            u_dir = p1 - fpos[i]
+            nrm = float(np.linalg.norm(u_dir))
+            u_dir = u_dir / nrm if nrm > 1e-9 else -fpos[i] / (np.linalg.norm(fpos[i]) + 1e-12)
+            flight[fid] = (now + climb_eff, np.asarray(fpos[i], dtype=float).copy(),
+                           u_dir, v, t_int)
             pool.pop(fid, None)
             res.n_used += 1
             used_fids.add(fid)
