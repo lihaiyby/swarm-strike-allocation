@@ -82,6 +82,8 @@ def main():
                         t_mean_ms=r.time_mean * 1000.0, t_max_ms=r.time_max * 1000.0,
                     ))
                 print(f"  [{tier}/{rule}] {name} done", flush=True)
+                # 增量落盘：每完成一个算法就写一次，避免中途停止丢结果
+                pd.DataFrame(rows).to_csv(OUT / f"dual_raw{suffix}.part.csv", index=False)
 
     df = pd.DataFrame(rows)
     suffix = f"_{args.tag}" if args.tag else ""
