@@ -7,3 +7,6 @@ data/_v1_scenes/
 
 # 历史场景备份（仅本地保留）
 data/_v2_scenes/
+
+# v3 场景备份（仅本地保留）
+data/_v3_scenes/
