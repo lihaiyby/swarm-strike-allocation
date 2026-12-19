@@ -222,5 +222,6 @@ def gen_wave(rng: np.random.Generator, t: float, n_wave: int, R: float,
             id=id_start + i, pos=pos, vel=vel, speed=speed,
             type_name=tc["name"], value=tc["value"], maneuver=tc["maneuver"],
             p_kill=tc["p_kill"], is_noise=(clusters[i] == -1), cluster=clusters[i],
+            base_threat=float(tc.get("base_threat", 1.0)),
         ))
     return Wave(t=t, units=units), id_start + n_wave

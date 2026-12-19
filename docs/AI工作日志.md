@@ -53,6 +53,30 @@
 
 ## 日志
 
+### 2026-12-19 18:50 · 修复场景参数未生效：base_threat 传参 + 重生成六档场景 + 参考速度改名
+
+**任务**：复查发现"配置改了、场景没跟上 / 代码漏传参数"，修复并重生成场景库。
+
+**改动**
+
+| 文件 | 类型 | 说明 |
+|---|---|---|
+| `scenario/wave.py` | 修改 | `EnemyUnit(..., base_threat=...)` 补传参 |
+| `config/scenario.yaml` | 修改 | `enemy_max_speed_mps` → `reference_speed_mps`（仅用于 T=R/50） |
+| `scenario/generator.py` | 修改 | 读 `reference_speed_mps`，兼容旧键 |
+| `data/scenes*.pkl` | 重新生成 | 六档全部重生成（含新速度带、base_threat） |
+| `tests/test_scene_consistency.py` | 新增 | 3 个测试：base_threat 传参 / 速度在带内 / 参考速度键存在 |
+
+**验证**：`pytest` → **100 passed**；场景速度为 recon 57-60、suicide 49-53、fighter 45-49、area 40-42；
+`base_threat` = 0.1 / 1.0 / 0.2 / 0.25。
+
+**结论**：此前 2160 场结果作废（旧场景 + 威胁权重未生效），需用新场景重跑。
+
+**提交**：待填
+**推送**：待填
+
+---
+
 ### 2026-12-19 17:10 · 新口径 12 算法 30 场景全集完成（含求解时间）
 
 **任务**：补完遗传算法两枚，合并成全 12 算法 × 3 档 × 2 判定 × 30 场景 = 2160 场；总结求解时间。

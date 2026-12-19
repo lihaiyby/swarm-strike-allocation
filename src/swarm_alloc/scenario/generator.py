@@ -52,7 +52,9 @@ def gen_scene(seed: int, idx: int, scfg: dict, type_cfgs: list, fcfg: dict,
     """
     rng = np.random.default_rng(seed)
     R = float(scfg["battlefield"]["R_choices_m"][idx % len(scfg["battlefield"]["R_choices_m"])])
-    T = R / scfg["battlefield"]["enemy_max_speed_mps"]
+    bf = scfg["battlefield"]
+    v_ref = bf.get("reference_speed_mps", bf.get("enemy_max_speed_mps", 50))
+    T = R / float(v_ref)
 
     n = int(rng.integers(scfg["enemy_count"]["n_min"], scfg["enemy_count"]["n_max"] + 1))
     n_waves = scfg["waves"]["count"]

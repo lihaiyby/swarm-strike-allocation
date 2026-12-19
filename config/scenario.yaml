@@ -5,7 +5,8 @@ intercept:
 battlefield:
   R_choices_m: [3000, 4000, 5000]   # 战场半径，50 个场景三档均匀轮换
   defense_radius_m: 700             # 基地防线（内球面）半径
-  enemy_max_speed_mps: 50           # 战局总时长 T = R / 50 s
+  reference_speed_mps: 50           # 时间尺度参考速度：T = R / 50 s（仅决定波次调度窗口，不是敌机最大速度）
+                                    # 2026-12-19 改名：原 enemy_max_speed_mps 与实际敌机速度 38~60 不符
   hemisphere: true                  # 半球形战场（上半球）
 
 waves:
