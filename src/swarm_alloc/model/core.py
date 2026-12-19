@@ -110,15 +110,15 @@ class Model:
             return self._quota_damage(float(p), float(threshold))
         return int(np.ceil(np.log(1 - threshold) / np.log(1 - p)))
 
-    def _quota_damage(self, p: float, threshold: float) -> int:
-        """损伤累积口径下的配额：最小 k 使 P(Σ 损伤 ≥ disable) ≥ threshold。"""
-        cache = getattr(self, "_qcache", None)
-        if cache is None:
-            cache = self._qcache = {}
-        key = (round(p, 6), round(threshold, 6))
-        if key in cache:
-            return cache[key]
+    _QD_CACHE: dict = {}
 
+    def _quota_damage(self, p: float, threshold: float) -> int:
+        """损伤累积口径下的配额：最小 k 使 P(Σ 损伤 ≥ disable) ≥ threshold。
+
+        注意：p 现在可能来自"有效概率 p_eff"，取值是连续实数；若按 6 位小数缓存，
+        每个新 p 都要重跑 2 万次蒙特卡洛（实测 71 毫秒/次），整场仿真会慢几十倍。
+        改为按 **2 位小数** 量化 + 模块级缓存后，每进程最多算约 100 个 p。
+        """
         d = getattr(self, "damage_cfg", {}) or {}
         lo = float(d.get("lo", 0.2))
         hi = float(d.get("hi", 0.8))
@@ -126,18 +126,23 @@ class Model:
         b = float(d.get("beta_b", 2.0))
         dis = float(d.get("disable", 0.7))
 
+        pq = round(float(p), 2)
+        key = (lo, hi, a, b, dis, pq, round(float(threshold), 6))
+        if key in self._QD_CACHE:
+            return self._QD_CACHE[key]
+
         rng = np.random.default_rng(20261213)
         n = 20000
         best = 1
         for k in range(1, 13):
-            hits = rng.random((n, k)) < p
+            hits = rng.random((n, k)) < pq
             inc = lo + (hi - lo) * rng.beta(a, b, size=(n, k))
             total = (inc * hits).sum(axis=1)
             if float((total >= dis).mean()) >= threshold:
                 best = k
                 break
             best = k + 1
-        cache[key] = best
+        self._QD_CACHE[key] = best
         return best
 
     # ---- 目标函数（文档 §4，= 指标 a） ----
