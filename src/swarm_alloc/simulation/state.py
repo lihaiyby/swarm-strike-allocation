@@ -22,6 +22,9 @@ class State:
     inflight_count: dict = field(default_factory=dict)    # eid -> 在途架数
     inflight_p: dict = field(default_factory=dict)        # eid -> 在途累积期望毁伤 1-Π(1-p)
     inflight_arrive: dict = field(default_factory=dict)   # eid -> list[到达时刻]（按升序）
+    # ---- 【V2-P3-5】有效概率：每个目标在当前可用我机中的最高单架次毁伤概率 max_i p_ij
+    #   由时序仿真在构造 State 时填好；配额按它算（而不是标称 p_j）
+    p_eff: np.ndarray | None = None
 
     @property
     def inflight_ids(self) -> list:
@@ -88,7 +91,19 @@ class State:
         """该目标在途打击的**累积期望毁伤** `1 - Π(1 - p_ij)`（不含已结算部分）。"""
         return float(self.inflight_p.get(eid, 0.0))
 
-    def remaining_quota(self, model, p_kill_of) -> np.ndarray:
+    def quota_vector(self, model, p_kill_of=None) -> np.ndarray:
+        """每个目标所需配额（架数），按**有效概率** p_eff 算；缺省退回标称 p_kill。"""
+        n = len(self.enemy_ids)
+        if self.p_eff is not None and len(self.p_eff) == n:
+            p = np.asarray(self.p_eff, dtype=float)
+        elif p_kill_of is not None:
+            p = np.array([p_kill_of(e) for e in self.enemy_ids], dtype=float)
+        else:
+            p = np.array([self.enemies[e].p_kill for e in self.enemy_ids], dtype=float)
+        return np.array([int(model.quota(float(x), model.kill_threshold)) for x in p],
+                        dtype=int)
+
+    def remaining_quota(self, model, p_kill_of=None) -> np.ndarray:
         """每个目标**还差几架**才满足配额（在途架数已计入）。
 
         返回与 ``enemy_ids`` 同序的 int 数组；已饱和的目标为 0。
@@ -96,8 +111,9 @@ class State:
         """
         eids = self.enemy_ids
         out = np.zeros(len(eids), dtype=int)
+        qv = self.quota_vector(model, p_kill_of)
         for j, eid in enumerate(eids):
-            m = int(model.quota(p_kill_of(eid), model.kill_threshold))
+            m = int(qv[j])
             out[j] = max(0, m - self.inflight_count_of(eid))
         return out
 
@@ -139,4 +155,3 @@ class State:
                 if enemy_group_of.get(eid) == tgt:
                     out[i, j] = True
         return out
-

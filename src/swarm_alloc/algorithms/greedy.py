@@ -25,7 +25,7 @@ class Greedy(AlgoBase):
         eidx = {e: j for j, e in enumerate(eids)}
 
         values, p_kill, epos = state.enemy_matrix()
-        quotas = np.array([model.quota(p, model.kill_threshold) for p in p_kill])
+        quotas = state.quota_vector(model)
         # 【V2-P2-3】在途可见：还差几架才够配额（在途架数已扣除）
         #   v1 口径下 inflight_* 恒为空 → need == quotas，行为与旧版逐位一致
         need = state.remaining_quota(model, lambda e: state.enemies[e].p_kill)

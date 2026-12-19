@@ -151,7 +151,7 @@ class GaIap(AlgoBase):
         rng = np.random.default_rng(eids[0] * 1000 + int(state.t))
 
         # 可行性恢复（model 职责）：按 select_priority 排序纳入，配额需求受资源池约束
-        quotas = np.array([model.quota(p, model.kill_threshold) for p in p_kill])
+        quotas = state.quota_vector(model)
         demand, gvalue = {}, {}
         for g in state.groups:
             js = [eidx[uid] for uid in g.member_ids if uid in eidx]

@@ -349,9 +349,18 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
         fids = list(pool.keys())
         tracker.update(eids, np.vstack([active[i].pos for i in eids]))
         groups = topsis(list(tracker.groups.values()), active, **THREAT_OPT)
+        # 【V2-P3-5】有效概率：每个目标在当前可用我机下的最高单架次概率 max_i p_ij
+        epos0 = np.vstack([active[e].pos for e in eids])
+        fpos0 = np.vstack([pool[f].pos for f in fids])
+        dmat0 = np.linalg.norm(fpos0[:, None, :] - epos0[None, :, :], axis=2)
+        p_nom = np.array([p_of[e] for e in eids], dtype=float)
+        ppair0 = (model.pair_p_matrix(p_nom, dmat0) if model.range_decay_on
+                  else np.broadcast_to(p_nom[None, :], dmat0.shape).astype(float).copy())
+        p_eff = ppair0.max(axis=0) if len(fids) else p_nom
         st = State(t=now, enemies=dict(active), groups=groups,
                    pool=dict(pool), frozen_ids=[],
-                   urgency_beta=URGENCY_BETA, defense_radius=defense_r)
+                   urgency_beta=URGENCY_BETA, defense_radius=defense_r,
+                   p_eff=p_eff)
         # 【V2-P2-3】把在途打击暴露给算法（谁在飞、还有多久到、预计造成多少毁伤）
         if inflight:
             for ta, _fid, e2, p2 in inflight:
@@ -388,17 +397,14 @@ def simulate_timed(scene, algo, model, scfg, etcfg, fcfg=None,
             for _, _, e2, _ in inflight:
                 cnt[e2] += 1
             for j, e2 in enumerate(eids):
-                if cnt.get(e2, 0) >= int(model.quota(p_of[e2], model.kill_threshold)):
+                if cnt.get(e2, 0) >= int(model.quota(float(p_eff[j]), model.kill_threshold)):
                     X[:, j] = 0
 
         iis, jjs = np.nonzero(X)
         if len(iis) == 0:
             return
-        epos = np.vstack([active[e].pos for e in eids])
-        fpos = np.vstack([pool[f].pos for f in fids])
-        dmat = np.linalg.norm(fpos[:, None, :] - epos[None, :, :], axis=2)
-        ppair = (model.pair_p_matrix(np.array([p_of[e] for e in eids]), dmat)
-                 if model.range_decay_on else None)
+        epos, fpos, dmat = epos0, fpos0, dmat0
+        ppair = ppair0 if model.range_decay_on else None
         for i, j in zip(iis, jjs):
             fid, eid = fids[i], eids[j]
             if fid not in pool:

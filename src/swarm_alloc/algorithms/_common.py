@@ -33,7 +33,7 @@ def prepare(state, model) -> Ctx | None:
 
     values, p_kill, epos = state.enemy_matrix()
     fpos = state.pool_matrix()
-    quotas = np.array([model.quota(p, model.kill_threshold) for p in p_kill])
+    quotas = state.quota_vector(model)
     eidx = {e: j for j, e in enumerate(eids)}
 
     gmembers = {g.id: [eidx[u] for u in g.member_ids if u in eidx]

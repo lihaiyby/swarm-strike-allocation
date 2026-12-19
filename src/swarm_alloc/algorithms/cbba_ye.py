@@ -93,7 +93,7 @@ class CBBAYe(AlgoBase):
         values, p_kill, epos = state.enemy_matrix()
         fpos = state.pool_matrix()
         self._fpos_cache = fpos
-        quotas = np.array([model.quota(p, model.kill_threshold) for p in p_kill])
+        quotas = state.quota_vector(model)
         eidx = {e: j for j, e in enumerate(eids)}
         group_of = {u: g.id for g in state.groups for u in g.member_ids}
         gmembers = {g.id: [eidx[u] for u in g.member_ids if u in eidx]

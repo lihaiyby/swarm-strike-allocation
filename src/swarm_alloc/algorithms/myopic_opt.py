@@ -40,7 +40,7 @@ class MyopicOpt(AlgoBase):
             return X
 
         values, p_kill, epos = state.enemy_matrix()
-        quotas = np.array([model.quota(p, model.kill_threshold) for p in p_kill])
+        quotas = state.quota_vector(model)
         # 【V2-P2-3】在途可见：已覆盖的部分不再计入需求
         need = state.remaining_quota(model, lambda e: state.enemies[e].p_kill)
         quotas = np.minimum(quotas, need)

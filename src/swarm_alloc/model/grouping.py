@@ -121,7 +121,7 @@ def project_c3(X: np.ndarray, state, model, fid_to_gid: dict,
     eids = state.enemy_ids
     enemy_group_of = {u: g.id for g in state.groups for u in g.member_ids}
     values, p_kill, epos = state.enemy_matrix()
-    quotas = np.array([model.quota(p, model.kill_threshold) for p in p_kill])
+    quotas = state.quota_vector(model)
 
     allowed = np.zeros_like(X, dtype=bool)
     for i, fid in enumerate(fids):

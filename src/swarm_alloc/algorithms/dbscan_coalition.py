@@ -61,7 +61,7 @@ class DBSCANCoalition(AlgoBase):
 
         values, p_kill, epos = state.enemy_matrix()
         fpos = state.pool_matrix()
-        quotas = np.array([model.quota(p, model.kill_threshold) for p in p_kill])
+        quotas = state.quota_vector(model)
         eidx = {e: j for j, e in enumerate(eids)}
 
         # ---------- 任务簇（原文的任务簇 = 本项目的敌群） ----------
