@@ -54,6 +54,7 @@ def main():
     fcfg = load("friendly")
     algos = args.algos or available()
     OUT.mkdir(parents=True, exist_ok=True)
+    suffix = f"_{args.tag}" if args.tag else ""
 
     rows = []
     for tier in args.tiers:
@@ -86,7 +87,6 @@ def main():
                 pd.DataFrame(rows).to_csv(OUT / f"dual_raw{suffix}.part.csv", index=False)
 
     df = pd.DataFrame(rows)
-    suffix = f"_{args.tag}" if args.tag else ""
     raw = OUT / f"dual_raw{suffix}.csv"
     df.to_csv(raw, index=False)
 
